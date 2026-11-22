@@ -54,6 +54,10 @@ Se não conseguir converter (loja desconhecida, formato mudou, falta o `/linkmod
 
 Lojas: vêm definidas em `data/rules.json` (a Hacoo vem de origem). Para outra loja, acrescenta uma regra com `host_re`, `id_re` (o grupo 1 é o ID) e `template`, e envia `/recarregar`.
 
+### Títulos em português de Portugal
+
+Os títulos vêm do canal de origem muitas vezes em espanhol. O bot traduz a palavra de produto do início (Camiseta → T-shirt, Bolso → Mala, Sudadera → Sweatshirt, Chaqueta → Casaco, Suéter → Camisola, Zapatillas → Sapatilhas…), os complementos que vêm logo a seguir (de mujer → de senhora) e frases fixas ("Muchos colores disponibles" → "Muitas cores disponíveis", "PARA NIÑOS" → "PARA CRIANÇAS", o aviso do link camuflado…). Marcas e modelos nunca são alterados. É um dicionário local (`app/title_translation.py`), sem serviços externos; para acrescentar palavras, edita `HEADS`, `MODS` ou `PHRASES`. `/traducao ligar|desligar` liga ou desliga (ligada por omissão).
+
 ### Se o Hacoo falhar (espera automática)
 
 Se a conversão falhar (sessão expirada, login recusado, site em baixo), a oferta **não se perde nem é publicada sem o teu link**: fica em espera. No **próximo post novo** o bot autentica-se outra vez, converte e publica as que estavam em espera (primeiro as mais antigas), e avisa "✅ Hacoo recuperou". Em modo manual chegam-te para aprovar, como as outras. Depois de uma falha, os posts dos 2 minutos seguintes também esperam (não repete o login a cada post). Expiram ao fim de 6h. Comandos: `/espera` (ver), `/espera agora` (tentar já), `/espera limpar`. Palavra-passe errada ou captcha na Hacoo não se resolvem sozinhos: aí as ofertas ficam em espera até corrigires.

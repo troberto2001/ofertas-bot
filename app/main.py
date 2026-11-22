@@ -34,6 +34,7 @@ from .config import Config
 from .hacoo import HacooError, HacooGenerator, SessionVault
 from .links import UA
 from .parser import Offer, find_urls, parse
+from .title_translation import translate_product_title
 from .store import Store
 from .watchdog import Watchdog
 
@@ -62,6 +63,7 @@ AJUDA = """<b>Comandos</b>
 /hacoo_estado · /hacoo_sair – ver sessão / apagar sessão local
 /hacoo_teste – VERIFICAR: a conta Hacoo está ligada e a converter? (não publica nada; aceita um link)
 /espera – ofertas à espera do Hacoo (repetem sozinhas no próximo post) · /espera agora · /espera limpar
+/traducao ligar|desligar – traduzir os títulos de espanhol para português (ligada por omissão)
 /hacoo_modelo – voltar explicitamente ao método /linkmodelo
 /cancelar – cancelar o pedido de credenciais
 /limite N – máximo de publicações por hora
@@ -322,7 +324,7 @@ class App:
         Publicável pelo botão; não fica no histórico nem conta para os limites."""
         origem = job.origin or msg_link(job.chat_id, job.msg_id)
         values = {
-            "titulo": job.offer.title,
+            "titulo": self.product_title(job.offer.title),
             "preco": job.offer.price,
             "codigo": self.code or None,
             "link": None,  # as linhas com campos vazios são omitidas no modelo
@@ -347,6 +349,23 @@ class App:
             else:
                 log.info("Aviso repetido suprimido (máx. 1 igual a cada 30 min): %s", text[:80])
         return text
+
+    # ---------- título em português ----------
+    def product_title(self, title: str) -> str:
+        return translate_product_title(title) if self.s("translate_titles", True) else title
+
+    async def cmd_traducao(self, event, arg):
+        a = (arg or "").strip().lower()
+        if a in ("ligar", "desligar"):
+            self.store.set("translate_titles", a == "ligar")
+        elif a:
+            return await event.respond("Uso: /traducao ligar | desligar")
+        on = bool(self.s("translate_titles", True))
+        await event.respond(
+            "🌍 Tradução dos títulos (espanhol → português de Portugal): "
+            + ("<b>ligada</b>" if on else "<b>desligada</b>") + ". /traducao ligar · /traducao desligar",
+            parse_mode="html",
+        )
 
     # ---------- ofertas em espera (Hacoo em baixo) ----------
     def _hold(self, job: Job) -> None:
@@ -470,7 +489,7 @@ class App:
             return None
 
         values = {
-            "titulo": job.offer.title,
+            "titulo": self.product_title(job.offer.title),
             "preco": job.offer.price,
             "codigo": self.code or None,
             "link": link,
