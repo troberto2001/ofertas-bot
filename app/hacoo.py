@@ -237,6 +237,7 @@ class HacooGenerator:
             async with asyncio.timeout(75), self._page(session["state"]) as (page, context):
                 try:
                     await self._open_generator(page)
+                    await self._dismiss_notices(page)
                     step = "colar o link"
                     await page.locator(INPUT).fill(source)
                     step = "criar o link"
@@ -258,12 +259,30 @@ class HacooGenerator:
             raise _Transient(step, type(exc).__name__) from None
 
     @staticmethod
-    async def _click_create(page):
-        """Carrega em "Create Link". Se algo tapar o botão (aviso, banner), fecha com Esc e insiste."""
+    async def _dismiss_notices(page) -> int:
+        """Fecha os avisos da Hacoo (ex.: "Violation Penalty Announcement" com botão "Got it!") que
+        tapam a página a cada sessão nova. Só carrega em botões de confirmação inócuos."""
+        closed = 0
+        for _ in range(5):
+            ok = page.get_by_role("button", name=re.compile(r"^\s*(got\s+it!?|i\s+know|understood|ok|okay)\s*$", re.I)).first
+            try:
+                if not await ok.is_visible():
+                    break
+                await ok.click(timeout=5000)
+            except Exception:
+                break
+            closed += 1
+            await page.wait_for_timeout(400)
+        return closed
+
+    async def _click_create(self, page):
+        """Carrega em "Create Link". Se algo tapar o botão, fecha avisos e insiste."""
+        await self._dismiss_notices(page)
         button = page.get_by_role("button", name=re.compile(r"^\s*(create|generate)\s+link\s*$", re.I)).first
         try:
             await button.click(timeout=8000)
         except Exception:
+            await self._dismiss_notices(page)
             await page.keyboard.press("Escape")
             await button.click(timeout=8000, force=True)
 

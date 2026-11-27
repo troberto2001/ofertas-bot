@@ -65,3 +65,38 @@ def test_hacoo_check_sends_screenshot_only_on_failure(tmp_path, monkeypatch):
     files = [m for m in app.bot.sent if m[0] == "file"]
     assert len(files) == 1 and "Fase: criar o link" in files[0][1] and "Sign out" in files[0][1]
     app.store.db.close()
+
+
+class Notices:
+    """Página falsa: dois avisos com 'Got it!' tapam o botão Create Link até serem fechados."""
+    def __init__(self, n=2): self.n, self.clicked, self.waited = n, [], 0
+    def get_by_role(self, role, name=None):
+        page = self
+        pat = name.pattern if name is not None else ""
+
+        class L:
+            @property
+            def first(s): return s
+            async def is_visible(s): return page.n > 0 if "got" in pat else True
+            async def click(s, **kw):
+                if "got" in pat:
+                    page.n -= 1; page.clicked.append("got it")
+                else:
+                    if page.n > 0: raise TimeoutError("intercepts pointer events")
+                    page.clicked.append("create")
+        return L()
+    async def wait_for_timeout(self, ms): self.waited += 1
+    keyboard = type("K", (), {"press": AsyncMock()})()
+
+
+def test_notices_are_dismissed_before_clicking_create():
+    page = Notices(2)
+    asyncio.run(HacooGenerator._click_create(HacooGenerator.__new__(HacooGenerator), page))
+    assert page.clicked == ["got it", "got it", "create"]
+
+
+def test_dismiss_is_bounded_and_ignores_missing_notice():
+    page = Notices(0)
+    assert asyncio.run(HacooGenerator._dismiss_notices(page)) == 0
+    page = Notices(99)
+    assert asyncio.run(HacooGenerator._dismiss_notices(page)) == 5  # nunca fica em ciclo
