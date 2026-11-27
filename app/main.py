@@ -423,9 +423,14 @@ class App:
             return None
         rules = links.load_rules(self.cfg.rules_path)
         rule = final = None
+        transient = False
         for u in job.offer.urls:
             try:
                 res = await links.resolve(u, rules, self.http)
+            except links.ResolveUnavailable as e:
+                transient = True
+                log.warning("Link temporariamente indisponível %s: %s", u, e)
+                continue
             except Exception as e:
                 log.warning("Falhou a resolver %s: %s", u, e)
                 continue
@@ -434,6 +439,15 @@ class App:
                 rule, final = r, res
                 break
         origem = job.origin or msg_link(job.chat_id, job.msg_id)
+        if not rule and transient:
+            if not force:
+                self._hold(job)  # serviço de links em baixo: tenta outra vez no próximo post
+            return await self._fail(
+                force,
+                "⚠️ O serviço de links (onlyaff) não respondeu. "
+                + ("<b>Não publiquei.</b>" if force else "A oferta fica em espera e volto a tentar no próximo post.")
+                + f"\nOrigem: {origem}",
+            )
         if not rule:
             return await self._fail(
                 force,

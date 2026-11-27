@@ -5,6 +5,7 @@ for possível, o bot avisa-te e não publica nada.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import asdict, dataclass, replace
@@ -18,6 +19,27 @@ UA = (
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
 MAX_HOPS = 8
+RESOLVE_TRIES = 3
+RESOLVE_RETRY_DELAY = 1.5  # segundos (× nº da tentativa)
+
+
+class ResolveUnavailable(Exception):
+    """O encurtador/loja não respondeu (timeout, ligação, 5xx, 429). É temporário: não é "loja não suportada"."""
+
+
+async def _get(http: httpx.AsyncClient, url: str) -> httpx.Response:
+    last = "erro de rede"
+    for attempt in range(RESOLVE_TRIES):
+        try:
+            resp = await http.get(url, headers={"User-Agent": UA})
+            if resp.status_code < 500 and resp.status_code != 429:
+                return resp
+            last = f"HTTP {resp.status_code}"
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            last = type(exc).__name__
+        if attempt < RESOLVE_TRIES - 1:
+            await asyncio.sleep(RESOLVE_RETRY_DELAY * (attempt + 1))
+    raise ResolveUnavailable(last)
 
 _META_REFRESH = re.compile(
     r"""<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["']?\s*\d+\s*;\s*url=([^"'>\s]+)""",
@@ -143,7 +165,7 @@ async def resolve(url: str, rules: list[Rule], http: httpx.AsyncClient) -> str:
     for _ in range(MAX_HOPS):
         if match_rule(current, rules):
             return current
-        resp = await http.get(current, headers={"User-Agent": UA})
+        resp = await _get(http, current)
         if resp.is_redirect and resp.headers.get("location"):
             current = urljoin(current, resp.headers["location"])
             continue
