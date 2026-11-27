@@ -864,6 +864,7 @@ class App:
         )
         t0 = time.monotonic()
         self.hacoo.last_run = None
+        self.hacoo.last_failure = None
         try:
             link_ok = await self.hacoo.convert(self.owner, url)
         except HacooError as exc:
@@ -873,6 +874,15 @@ class App:
                 f"Sessão local antes do teste: {sessao} · Autenticação automática: {auto}\n"
                 "Nada foi publicado." + gerador
             )
+            fail = self.hacoo.last_failure
+            if fail and fail.get("shot"):
+                shot = io.BytesIO(fail["shot"])
+                shot.name = "hacoo-falha.jpg"
+                await self.bot.send_file(
+                    self.owner, shot,
+                    caption=(f"Captura da página da Hacoo na falha (só tu a vês). Fase: {fail['step']} · "
+                             f"{fail['where']} · botões: {', '.join(fail['buttons']) or '(nenhum)'}")[:1000],
+                )
             return
         except Exception as exc:  # nunca mostrar a mensagem original (pode ter dados)
             log.warning("Verificação Hacoo: erro inesperado (%s)", type(exc).__name__)

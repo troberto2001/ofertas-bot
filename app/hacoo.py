@@ -130,6 +130,7 @@ class HacooGenerator:
         self._credentials = credentials  # só em memória; vêm do .env do servidor (opcional)
         self.lock = asyncio.Lock()
         self._pw = self._browser = None
+        self.last_failure: dict | None = None  # estado da página na última falha (memória; só /hacoo_teste)
         self.last_run: dict | None = None  # {'relogged': bool, 'retries': int} da última conversão
 
     @property
@@ -234,21 +235,51 @@ class HacooGenerator:
         step = "abrir o gerador"
         try:
             async with asyncio.timeout(75), self._page(session["state"]) as (page, context):
-                await self._open_generator(page)
-                step = "colar o link"
-                await page.locator(INPUT).fill(source)
-                step = "criar o link"
-                await page.get_by_role("button", name="Create Link", exact=True).click()
-                step = "ler o resultado"
-                output = page.locator(OUTPUT)
-                await output.wait_for(state="visible")
-                result = result_url(await output.input_value(), source)
+                try:
+                    await self._open_generator(page)
+                    step = "colar o link"
+                    await page.locator(INPUT).fill(source)
+                    step = "criar o link"
+                    await self._click_create(page)
+                    step = "ler o resultado"
+                    output = page.locator(OUTPUT)
+                    await output.wait_for(state="visible")
+                    result = result_url(await output.input_value(), source)
+                except HacooError:
+                    raise
+                except Exception as exc:
+                    await self._diagnose(page, step, type(exc).__name__)
+                    raise
                 self.vault.save(owner, await context.storage_state(), session["created"])
                 return result
         except HacooError:
             raise
         except Exception as exc:
             raise _Transient(step, type(exc).__name__) from None
+
+    @staticmethod
+    async def _click_create(page):
+        """Carrega em "Create Link". Se algo tapar o botão (aviso, banner), fecha com Esc e insiste."""
+        button = page.get_by_role("button", name=re.compile(r"^\s*(create|generate)\s+link\s*$", re.I)).first
+        try:
+            await button.click(timeout=8000)
+        except Exception:
+            await page.keyboard.press("Escape")
+            await button.click(timeout=8000, force=True)
+
+    async def _diagnose(self, page, step: str, kind: str) -> None:
+        """Guarda o estado da página no momento da falha (só em memória, para /hacoo_teste).
+        Sem query string, cookies nem valores de campos; o log leva só o caminho e os nomes dos botões."""
+        try:
+            async with asyncio.timeout(10):
+                parts = urlsplit(page.url)
+                where = f"{parts.netloc}{parts.path}"
+                buttons = [" ".join(b.split())[:30] for b in await page.get_by_role("button").all_inner_texts()][:12]
+                shot = await page.screenshot(type="jpeg", quality=60)
+            self.last_failure = {"step": step, "kind": kind, "where": where, "buttons": buttons, "shot": shot}
+            log.warning("Hacoo: diagnóstico fase '%s' (%s) em %s; botões: %s", step, kind, where, buttons)
+        except Exception:
+            self.last_failure = None
 
     async def logout(self):
         async with self.lock:
