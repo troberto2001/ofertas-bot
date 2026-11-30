@@ -68,7 +68,7 @@ def test_commission_parse_and_money():
     obj = {"data": {"list": [{"orderNo": "A1", "createTime": 1700000000000, "commissionAmount": 1234, "orderStatus": 1}]}}
     rows = [cm.normalize(r) for r in cm.extract_orders(obj)]
     assert rows[0]["order_no"] == "A1" and rows[0]["amount"] == 1234
-    assert cm.money(123456) == "1 234,56 €"
+    assert cm.money(123456) == "US$1,234.56"
 
 
 def _order(no, cents, ms):
@@ -91,7 +91,7 @@ def test_commission_tick_baseline_then_report_then_silence(tmp_path, monkeypatch
     calls["rows"] = [_order("O1", 500, now_ms), _order("O2", 250, now_ms), _order("O3", 0, now_ms)]
     asyncio.run(app.commission_tick())
     msgs = [m for k, m, _ in app.bot.sent if "Comissões" in str(m)]
-    assert len(msgs) == 1 and "2,50" in msgs[0]
+    assert len(msgs) == 1 and "2.50" in msgs[0]
     asyncio.run(app.commission_tick())  # já reportado -> silêncio
     assert len([m for k, m, _ in app.bot.sent if "Comissões" in str(m)]) == 1
 
@@ -159,3 +159,10 @@ def test_home_button_everywhere_and_tidy(tmp_path, monkeypatch):
     assert "Canais onde o bot está" in text
     asyncio.run(app.tidy_before())
     assert app.bot.deleted == [77, 77] and app.tidy_ids == []
+
+
+def test_canceled_orders_do_not_count():
+    r = cm.normalize({"orderNo": "C1", "createTime": 1700000000000, "commissionAmount": 900, "orderStatus": "Canceled"})
+    assert r["amount"] == 0
+    r = cm.normalize({"orderNo": "C2", "createTime": 1700000000000, "commissionAmount": 900, "orderStatus": "Settled"})
+    assert r["amount"] == 900

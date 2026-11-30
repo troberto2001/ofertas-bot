@@ -249,5 +249,9 @@ class Store:
         ).fetchone()
         return int(row["s"]), int(row["n"])
 
+    def status_counts(self) -> list[tuple[str, int]]:
+        rows = self.db.execute("SELECT status, COUNT(*) AS c FROM orders GROUP BY status ORDER BY c DESC").fetchall()
+        return [(r["status"] or "", r["c"]) for r in rows]
+
     def count_orders(self) -> int:
         return self.db.execute("SELECT COUNT(*) AS c FROM orders").fetchone()["c"]

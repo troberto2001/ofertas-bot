@@ -34,6 +34,14 @@ def _int(v) -> int | None:
         return None
 
 
+def is_canceled(rec: dict) -> bool:
+    """Qualquer campo de estado em texto que diga cancelada/canceled/cancelled."""
+    for k, v in rec.items():
+        if "status" in str(k).lower() and isinstance(v, str) and "cancel" in v.lower():
+            return True
+    return False
+
+
 def normalize(rec: dict) -> dict | None:
     """Uma linha do relatório -> {order_no, created_ms, amount (cêntimos), sign_amount, status, currency}."""
     no = rec.get("orderNo")
@@ -46,14 +54,19 @@ def normalize(rec: dict) -> dict | None:
     sign = _int(rec.get("signTotalCommissionAmount"))
     if sign is None:
         sign = _int(rec.get("signCommissionAmount"))
+    status = str(rec.get("orderStatus") or "")
+    if is_canceled(rec):
+        amount = 0  # canceladas não contam
     return {
         "order_no": str(no), "created_ms": created, "amount": max(amount or 0, 0), "sign_amount": sign,
-        "status": str(rec.get("orderStatus") or ""), "currency": rec.get("currency") or None,
+        "status": status, "currency": rec.get("currency") or None,
     }
 
 
-def money(cents: int, currency: str = "€") -> str:
-    s = f"{cents / 100:,.2f}".replace(",", " ").replace(".", ",")
+def money(cents: int, currency: str = "USD") -> str:
+    s = f"{cents / 100:,.2f}"  # 1,234.56
+    if currency in ("$", "USD"):
+        return f"US${s}"
     return f"{s} {currency}".strip()
 
 

@@ -68,7 +68,7 @@ Se a conversão falhar (sessão expirada, login recusado, site em baixo), a ofer
 - **Canais de destino**: `/canais` ou `/destino @canal` adiciona canais; todos usam o mesmo código/link de afiliado. Cada um pode ser ligado, desligado ou removido.
 - **Rotas**: em `/rotas`, toca num canal e liga/desliga as origens de que ele recebe (ex.: canal 1 ← Y e Z; canal 2 ← só Z). Por omissão, todas as origens alimentam todos os canais. A deduplicação e o limite por hora são por canal.
 - **Avisos**: todos os avisos técnicos vêm desligados; ficam em `/problemas`. `/avisos ligar` reativa-os. As comissões chegam sempre.
-- **Comissões**: a cada 30 min (:00 e :30, hora de Lisboa) o bot lê https://affiliate.hacoo.app/en-GB/conversion/reports e envia o total desse período, só se houver comissão nova. À meia-noite envia o total do dia. A 1.ª leitura é só ponto de partida (não reporta histórico). `/comissoes diagnostico` mostra o que a página devolveu, se algo não bater certo. Valores em cêntimos, moeda `€` (muda com `/comissoes moeda $`).
+- **Comissões**: a cada 30 min (:00 e :30, hora de Lisboa) o bot lê https://affiliate.hacoo.app/en-GB/conversion/reports e envia o total desse período, só se houver comissão nova. À meia-noite envia o total do dia. A 1.ª leitura é só ponto de partida (não reporta histórico). `/comissoes diagnostico` mostra o que a página devolveu, se algo não bater certo. Valores em USD; encomendas canceladas (estado *canceled*) não contam.
 
 ## Modo account
 

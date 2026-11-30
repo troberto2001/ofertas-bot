@@ -18,7 +18,7 @@ log = logging.getLogger("ofertas.reports")
 class ReportsMixin:
     @property
     def currency(self) -> str:
-        return self.s("currency", "€")
+        return self.s("currency", "USD")
 
     async def _fetch_and_store(self) -> list[dict]:
         """Lê o relatório e guarda as encomendas. Devolve as novas. A 1.ª leitura é só ponto de partida."""
@@ -65,10 +65,7 @@ class ReportsMixin:
         return sent
 
     def _cur(self, orders: list[dict]) -> str:
-        for o in orders:
-            if o.get("currency"):
-                return str(o["currency"])
-        return self.currency
+        return self.currency  # o saldo é sempre em USD (ou a moeda escolhida em /comissoes moeda)
 
     async def commission_loop(self) -> None:
         while True:
@@ -106,7 +103,7 @@ class ReportsMixin:
             f"Ontem: {cm.money(y_cents, self.currency)} ({y_n})\n\n"
             f"Relatório a cada 30 min (só se houver comissão): {'ligado' if on else 'desligado'}\n"
             "Total do dia: à meia-noite (hora de Lisboa).\n"
-            "<i>Valores estimados lidos do relatório da Hacoo; a comissão final pode ser menor.</i>"
+            "<i>Valores em USD lidos do relatório da Hacoo; encomendas canceladas não contam.</i>"
         )
         rows = [
             [Button.inline("🔄 Atualizar agora", "m:cn"), Button.inline("🔬 Diagnóstico", "m:cdg")],
@@ -127,7 +124,8 @@ class ReportsMixin:
                 "🔬 <b>Relatório lido</b>\n"
                 f"Chamadas: {html.escape(', '.join(info.get('paths', [])) or '—')}\n"
                 f"Linhas: {info.get('n', 0)}\n"
-                f"Campos: {html.escape(', '.join(info.get('fields', [])) or '—')}",
+                f"Campos: {html.escape(', '.join(info.get('fields', [])) or '—')}"
+                f"\nEstados vistos: {html.escape(', '.join(f'{s or chr(8212)} ({n})' for s, n in self.store.status_counts()) or '—')}",
                 parse_mode="html",
             )
         except (HacooError, LoginRequired) as exc:
