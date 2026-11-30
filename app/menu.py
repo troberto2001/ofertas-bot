@@ -1,6 +1,7 @@
 """Menu por botões (teclado fixo + menus inline) e gestão de canais e rotas."""
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 
@@ -107,6 +108,7 @@ class MenuMixin:
             [Button.inline(f"{onoff(self.ch.route_on(uid, key))} {lbl[:34]}", f"m:rt:{uid}:{i}")]
             for i, (key, lbl) in enumerate(srcs)
         ]
+        rows.append([Button.inline("📥 Encher canal (35 últimas)", f"m:fl:{uid}")])
         rows.append([Button.inline("🧪 Testar publicação", f"m:ct:{uid}")])
         rows.append([Button.inline("⏸ Desligar canal" if d["enabled"] else "▶️ Ligar canal", f"m:ce:{uid}"),
                      Button.inline("🗑 Remover", f"m:cx:{uid}")])
@@ -287,6 +289,18 @@ class MenuMixin:
         elif act == "ce" and uid is not None:
             self.ch.toggle_dest(uid)
             await event.answer("Feito.")
+            await self.show(event, self.channel_view(uid), edit=True)
+        elif act == "fl" and uid is not None:
+            d = self.ch.get(uid)
+            name = html.escape(d["title"]) if d else str(uid)
+            rows = [[Button.inline("✅ Sim, encher", f"m:fy:{uid}"), Button.inline("↩️ Cancelar", f"m:cd:{uid}")]]
+            await self.show(event, (
+                f"📥 Copiar as <b>35 últimas ofertas</b> das origens ligadas para <b>{name}</b> e publicar já?\n"
+                "Cada oferta leva o teu link e código. As que já estão no canal não se repetem, por isso podes "
+                "voltar a fazer isto quando quiseres.", rows), edit=True)
+        elif act == "fy" and uid is not None:
+            await event.answer("Começou.")
+            asyncio.create_task(self.fill_channel(uid, 35))
             await self.show(event, self.channel_view(uid), edit=True)
         elif act == "ct" and uid is not None:
             d = self.ch.get(uid)

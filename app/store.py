@@ -121,10 +121,10 @@ class Store:
         ).fetchone()
         return row is not None
 
-    def mark_posted(self, key: str, chat: int, msg: int, title: str, url: str) -> None:
+    def mark_posted(self, key: str, chat: int, msg: int, title: str, url: str, ts: int | None = None) -> None:
         self.db.execute(
             "INSERT INTO posted(key, ts, src_chat, src_msg, title, url) VALUES(?,?,?,?,?,?)",
-            (key, int(time.time()), chat, msg, title, url),
+            (key, int(time.time()) if ts is None else ts, chat, msg, title, url),
         )
         self.db.commit()
 

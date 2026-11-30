@@ -46,6 +46,7 @@ log = logging.getLogger("ofertas")
 
 HELD_MAX_AGE_SEC = 6 * 3600   # ofertas em espera expiram (já podem estar desatualizadas)
 HACOO_DOWN_SEC = 120          # após uma falha, os posts seguintes esperam em vez de repetir logo o login
+FILL_DEDUP_HOURS = 24 * 365  # "encher canal" não repete ofertas durante um ano
 NOTICE_COOLDOWN_SEC = 1800  # o mesmo aviso de falha não se repete antes de 30 min
 
 AJUDA = """<b>Comandos</b>
@@ -147,6 +148,8 @@ class App(MenuMixin, ReportsMixin):
         self.awaiting: str | None = None
         self.tidy_ids: list[int] = []
         self.dest_fail_ts: dict[int, float] = {}
+        self.fill_running = False
+        self._fill_result: str | None = None
         self.idle_alerted = False
         self.warned_template = False
         self.web_fail: dict[str, int] = {}
@@ -433,14 +436,16 @@ class App(MenuMixin, ReportsMixin):
             await self.notify(f"✅ Hacoo recuperou: retomei {done} oferta(s) que estavam em espera.")
         return done
 
-    async def process(self, job: Job, force: bool = False, nolink: bool = False) -> str | None:
+    async def process(self, job: Job, force: bool = False, nolink: bool = False, fill_uid: int | None = None) -> str | None:
         async with self.process_lock:
-            return await self._process(job, force, nolink)
+            return await self._process(job, force, nolink, fill_uid)
 
-    async def _process(self, job: Job, force: bool = False, nolink: bool = False) -> str | None:
+    async def _process(self, job: Job, force: bool = False, nolink: bool = False, fill_uid: int | None = None) -> str | None:
         """Converte e publica/envia para aprovação. Devolve o motivo se não avançou.
         force=True: ignora o anti-duplicados e envia sempre para aprovação manual.
         nolink=True (teste): não converte o link; mostra a oferta sem a linha do link."""
+        force = force or fill_uid is not None  # encher canal: falhas vão para o resumo, nada fica em espera
+        self._fill_result = None
         if not force and (self.paused or not self.source_allowed(job.web, job.chat_id, job.origin)):
             return None
         if nolink:
@@ -487,6 +492,11 @@ class App(MenuMixin, ReportsMixin):
                 f"<b>Não publiquei.</b>\n{html.escape(final)}\nOrigem: {origem}",
             )
         key = f"{rule.name}:{pid}"
+        if fill_uid is not None:
+            d = self.ch.get(fill_uid)
+            if d and self.store.was_posted(key + self.ch.suffix(fill_uid), FILL_DEDUP_HOURS):
+                self._fill_result = "dup"  # já está neste canal: nem converto o link
+                return None
         if not force and (self.store.was_posted(key, self.cfg.dedup_hours) or self.store.has_pending_key(key)):
             return None
         if rule.name == "hacoo" and self.s("hacoo_generator", False):
@@ -525,6 +535,19 @@ class App(MenuMixin, ReportsMixin):
         if self.ch.dests() and not all_targets:
             log.info("Sem canal de destino ligado para a origem %s: %s ignorada", src, key)
             return None if not force else "Nenhum canal de destino ligado recebe desta origem (vê 📺 Canais)."
+        if fill_uid is not None:
+            d = self.ch.get(fill_uid)
+            if not d or not d["enabled"] or not self.ch.route_on(fill_uid, src):
+                return "Este canal está desligado ou não recebe desta origem."
+            payload = {
+                "chat_id": job.chat_id, "msg_id": job.msg_id, "key": key, "web": job.web, "photo_url": job.photo_url,
+                "origin": origem, "src": src, "targets": [fill_uid], "fill": True,
+                "values": {"titulo": self.product_title(job.offer.title), "preco": job.offer.price,
+                           "codigo": self.code or None, "link": link},
+            }
+            ok = await self.publish(payload)
+            self._fill_result = "ok" if ok else "fail"
+            return None if ok else "Não consegui publicar (vê o aviso do canal)."
         # anti-duplicados por canal de destino
         fresh = [d for d in all_targets if not self.store.was_posted(key + self.ch.suffix(d["uid"]), self.cfg.dedup_hours)]
         targets = fresh
@@ -654,7 +677,11 @@ class App(MenuMixin, ReportsMixin):
             if not m:
                 await self.notify("⚠️ A mensagem original já não existe. Não publiquei.")
                 return False
-        if not payload.get("test"):
+        if payload.get("fill"):
+            gap = time.time() - (self.store.last_post_ts() or 0)  # só o intervalo mínimo; sem limite por hora
+            if gap < self.cfg.min_interval:
+                await asyncio.sleep(self.cfg.min_interval - gap)
+        elif not payload.get("test"):
             await self._throttle([d["uid"] for d in targets])
         # Recheck after sleeping: pause/removal/route changes can happen while queued.
         if self.paused or not self.source_allowed(web, payload["chat_id"], payload.get("origin", "")):
@@ -709,6 +736,8 @@ class App(MenuMixin, ReportsMixin):
                     self.store.mark_posted(
                         payload["key"] + self.ch.suffix(d["uid"]), payload.get("chat_id") or 0, payload.get("msg_id") or 0,
                         payload["values"].get("titulo") or "", payload["values"].get("link") or "",
+                        # encher: recuado 1h para não gastar o limite por hora das ofertas normais
+                        ts=int(time.time()) - 3700 if payload.get("fill") else None,
                     )
                 log.info("Publicado %s em %s", payload["key"], d["title"])
         if any_ok:
@@ -1029,6 +1058,96 @@ class App(MenuMixin, ReportsMixin):
         n = int(arg) if arg.isdigit() else 5
         await event.respond("🧪 A obter as últimas ofertas (sem link)…")
         await self.force_recent(n, nolink=True)
+
+    async def collect_recent_jobs(self, n: int, uid: int) -> tuple[list[Job], list[str]]:
+        """As n ofertas mais recentes entre as origens que alimentam o canal `uid` (mais antigas primeiro)."""
+        per_src: list[list[Job]] = []
+        errs: list[str] = []
+        if self.web:
+            for name in self.web_sources:
+                if not self.ch.route_on(uid, name.lower()):
+                    continue
+                try:
+                    posts = await webfeed.fetch_history(self.http, name, n * 2)
+                except Exception as e:
+                    errs.append(f"{html.escape(name)}: {html.escape(str(e))}")
+                    continue
+                picked, _ = webfeed.recent_offers(posts, n, self.cfg.require_photo)
+                per_src.append([Job(0, p.id, o, photo_url=p.photo_url, web=True, origin=f"https://t.me/{name}/{p.id}") for p, o in picked])
+        else:
+            for s in self.store.list_sources():
+                if not s.active or not self.ch.route_on(uid, str(s.chat_id)):
+                    continue
+                try:
+                    msgs = await self.client.get_messages(s.chat_id, limit=max(150, n * 4))
+                except Exception as e:
+                    errs.append(f"{html.escape(s.title or str(s.chat_id))}: {html.escape(str(e))}")
+                    continue
+                found: list[Job] = []
+                for m in msgs:
+                    if len(found) >= n:
+                        break
+                    if s.topic_id and topic_of(m) != s.topic_id:
+                        continue
+                    if self.cfg.require_photo and not m.photo:
+                        continue
+                    offer = parse(m.raw_text or "", collect_urls(m))
+                    if offer:
+                        found.append(Job(s.chat_id, m.id, offer))
+                per_src.append(found)
+        merged: list[Job] = []  # alternado entre origens, da mais nova para a mais antiga
+        i = 0
+        while len(merged) < n and any(i < len(l) for l in per_src):
+            for l in per_src:
+                if i < len(l) and len(merged) < n:
+                    merged.append(l[i])
+            i += 1
+        merged.reverse()  # publica a mais antiga primeiro
+        return merged, errs
+
+    async def fill_channel(self, uid: int, n: int = 35) -> None:
+        """Copia as últimas n ofertas para o canal, sem repetir as que já lá estão (pode repetir-se à vontade)."""
+        d = self.ch.get(uid)
+
+        async def say(text: str, **kw) -> None:
+            await self.bot.send_message(self.owner, text, parse_mode="html", link_preview=False, **kw)
+
+        if not d:
+            await say("Canal não encontrado.")
+            return
+        if self.fill_running:
+            await say("⏳ Já estou a encher um canal. Espera que termine.")
+            return
+        self.fill_running = True
+        try:
+            jobs, errs = await self.collect_recent_jobs(n, uid)
+            if not jobs:
+                await say("Não encontrei ofertas recentes para este canal (vê as origens ligadas em 🔀)." + ("\n" + "\n".join(errs) if errs else ""))
+                return
+            await say(f"📥 A encher <b>{html.escape(d['title'])}</b> com até {len(jobs)} ofertas. Demora alguns minutos; aviso quando acabar.")
+            ok = dup = 0
+            fails: list[str] = []
+            for i, job in enumerate(jobs, 1):
+                try:
+                    err = await self.process(job, fill_uid=uid)
+                except Exception as e:
+                    log.exception("Erro ao encher canal")
+                    err = f"Erro: {html.escape(str(e))}"
+                res = self._fill_result
+                if err:
+                    fails.append(f"{i}. {err}")
+                elif res == "dup":
+                    dup += 1
+                elif res == "ok":
+                    ok += 1
+            lines = [f"✅ <b>{html.escape(d['title'])}</b>: {ok} publicada(s), {dup} já lá estavam."]
+            if fails:
+                lines.append(f"⚠️ {len(fails)} falharam:\n" + "\n".join(fails[:8]))
+            lines += errs
+            lines.append("Podes voltar a encher: as que já estão no canal não se repetem.")
+            await say("\n".join(lines), buttons=self.main_buttons())
+        finally:
+            self.fill_running = False
 
     async def force_recent(self, n: int = 5, nolink: bool = False) -> None:
         """Mostra as n ofertas mais recentes da origem, ignorando 'só novas' e o

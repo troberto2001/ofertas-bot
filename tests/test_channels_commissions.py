@@ -185,3 +185,19 @@ def test_dest_publish_failure_is_reported_even_with_alerts_off(tmp_path, monkeyp
     asyncio.run(app._publish(payload))
     errs = [m for k, m, _ in app.bot.sent if "Canal 2" in str(m) and "Falhou" in str(m)]
     assert len(errs) == 1
+
+
+def test_fill_channel_publishes_once_and_can_repeat(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    object.__setattr__(app.cfg, "min_interval", 0)
+    d2 = app.ch.add_dest(-100999, "Canal 2")["uid"]
+    asyncio.run(app.fill_channel(d2, 35))
+    to2 = [k for k, c, kw in app.bot.sent if k == "file"]
+    assert len(to2) == 7  # as 7 ofertas do canal de teste, só no canal 2
+    sent_before = len(app.bot.sent)
+    asyncio.run(app.fill_channel(d2, 35))  # 2.ª vez: nada se repete
+    new = app.bot.sent[sent_before:]
+    assert not [x for x in new if x[0] == "file"]
+    assert any("já lá estavam" in str(x[1]) for x in new)
+    # o canal 1 não foi tocado e o limite por hora do canal 2 não ficou gasto
+    assert app.store.count_since_dest(3600, "@%d" % d2) == 0

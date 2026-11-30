@@ -98,3 +98,21 @@ async def fetch(http: httpx.AsyncClient, channel: str) -> list[WebPost]:
     if not posts:
         raise WebFeedError("não vejo mensagens (canal vazio, privado ou sem pré-visualização web)")
     return posts
+
+
+async def fetch_history(http: httpx.AsyncClient, channel: str, want: int, max_pages: int = 8) -> list[WebPost]:
+    """Pelo menos `want` mensagens recentes (a página web mostra ~20; recuamos com ?before=ID)."""
+    posts = await fetch(http, channel)
+    seen = {p.id: p for p in posts}
+    for _ in range(max_pages):
+        if len(seen) >= want:
+            break
+        oldest = min(seen)
+        r = await http.get(f"https://t.me/s/{channel}?before={oldest}", headers={"User-Agent": UA})
+        if r.status_code != 200:
+            break
+        more = [p for p in parse_html(channel, r.text) if p.id not in seen]
+        if not more:
+            break
+        seen.update({p.id: p for p in more})
+    return list(seen.values())
