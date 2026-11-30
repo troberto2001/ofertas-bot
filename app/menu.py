@@ -107,6 +107,7 @@ class MenuMixin:
             [Button.inline(f"{onoff(self.ch.route_on(uid, key))} {lbl[:34]}", f"m:rt:{uid}:{i}")]
             for i, (key, lbl) in enumerate(srcs)
         ]
+        rows.append([Button.inline("🧪 Testar publicação", f"m:ct:{uid}")])
         rows.append([Button.inline("⏸ Desligar canal" if d["enabled"] else "▶️ Ligar canal", f"m:ce:{uid}"),
                      Button.inline("🗑 Remover", f"m:cx:{uid}")])
         rows.append([Button.inline("⬅️ Canais", "m:ch")])
@@ -287,6 +288,21 @@ class MenuMixin:
             self.ch.toggle_dest(uid)
             await event.answer("Feito.")
             await self.show(event, self.channel_view(uid), edit=True)
+        elif act == "ct" and uid is not None:
+            d = self.ch.get(uid)
+            await event.answer("A testar…")
+            if d:
+                try:
+                    msg = await self.bot.send_message(d["chat"], "✅ Teste do bot de ofertas (podes apagar).")
+                    res = f"✅ Consegui publicar em <b>{html.escape(d['title'])}</b>."
+                    try:
+                        await self.bot.delete_messages(d["chat"], [msg.id])
+                    except Exception:
+                        pass
+                except Exception as exc:
+                    res = (f"❌ Não consigo publicar em <b>{html.escape(d['title'])}</b>: {html.escape(str(exc) or type(exc).__name__)}\n"
+                           "Adiciona o bot como administrador do canal com permissão para publicar mensagens.")
+                await event.respond(res, parse_mode="html")
         elif act == "cx" and uid is not None:
             d = self.ch.get(uid)
             name = html.escape(d["title"]) if d else str(uid)

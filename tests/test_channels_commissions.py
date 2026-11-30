@@ -166,3 +166,22 @@ def test_canceled_orders_do_not_count():
     assert r["amount"] == 0
     r = cm.normalize({"orderNo": "C2", "createTime": 1700000000000, "commissionAmount": 900, "orderStatus": "Settled"})
     assert r["amount"] == 900
+
+
+def test_dest_publish_failure_is_reported_even_with_alerts_off(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    app.store.set("alerts", False)
+    app.ch.add_dest(-100777, "Canal 2")
+    orig = app.bot.send_message
+
+    async def send(to, text, **kw):
+        if to == -100777:
+            raise RuntimeError("CHAT_ADMIN_REQUIRED")
+        return await orig(to, text, **kw)
+
+    app.bot.send_message = send
+    payload = {"web": True, "chat_id": 0, "msg_id": 1, "origin": "https://t.me/canal/1", "key": "k1",
+               "values": {"titulo": "T", "link": "https://x"}, "src": "canal"}
+    asyncio.run(app._publish(payload))
+    errs = [m for k, m, _ in app.bot.sent if "Canal 2" in str(m) and "Falhou" in str(m)]
+    assert len(errs) == 1

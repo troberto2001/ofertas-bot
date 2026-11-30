@@ -146,6 +146,7 @@ class App(MenuMixin, ReportsMixin):
         self.premium = False
         self.awaiting: str | None = None
         self.tidy_ids: list[int] = []
+        self.dest_fail_ts: dict[int, float] = {}
         self.idle_alerted = False
         self.warned_template = False
         self.web_fail: dict[str, int] = {}
@@ -690,9 +691,16 @@ class App(MenuMixin, ReportsMixin):
                     await asyncio.sleep(e.seconds + 1)
                 except Exception as e:
                     log.exception("Falhou a publicar")
+                    # falha de publicação num canal é sempre avisada (no máx. 1x por canal de 6 em 6 h)
+                    last = self.dest_fail_ts.get(d["uid"], 0)
+                    due = time.time() - last > 6 * 3600
+                    if due:
+                        self.dest_fail_ts[d["uid"]] = time.time()
                     await self.notify(
                         f"⚠️ Falhou a publicação em {html.escape(d['title'])}: {html.escape(str(e))}\n"
-                        "Confirma que o bot é administrador do canal de destino com permissão para publicar."
+                        "Confirma que o bot é administrador do canal de destino com permissão para publicar "
+                        "(📺 Canais → canal → 🧪 Testar).",
+                        always=due,
                     )
                     break
             if sent:
