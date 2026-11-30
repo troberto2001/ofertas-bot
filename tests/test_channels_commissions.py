@@ -123,3 +123,39 @@ def test_buttons_set_code_and_limit_without_commands(tmp_path, monkeypatch):
     asyncio.run(app._dispatch_command(ev))
     assert app.max_per_hour == 7
     asyncio.run(app.menu_action(ev, "hc"))
+
+
+def test_home_button_everywhere_and_tidy(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    from app.menu import _has_home
+
+    class Bot2(type(app.bot)):
+        async def get_me(self):
+            class M: id = 9
+            return M()
+
+        async def get_permissions(self, c, me):
+            class P: is_admin = True
+            return P()
+
+        async def delete_messages(self, to, ids):
+            self.deleted = ids
+
+    app.bot = Bot2()
+    ev = Ev()
+    sent = []
+
+    async def respond(text, buttons=None, **kw):
+        sent.append(buttons)
+        class Msg: id = 77
+        return Msg()
+
+    ev.respond = respond
+    asyncio.run(app.show(ev, app.settings_view()))
+    assert _has_home(sent[0]) and app.tidy_ids == [77]
+    asyncio.run(app.show(ev, app.hacoo_view()))
+    assert _has_home(sent[1])
+    text, rows = asyncio.run(app.bot_chats_view())
+    assert "Canais onde o bot está" in text
+    asyncio.run(app.tidy_before())
+    assert app.bot.deleted == [77, 77] and app.tidy_ids == []

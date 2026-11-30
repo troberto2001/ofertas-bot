@@ -12,6 +12,7 @@ log = logging.getLogger("ofertas.menu")
 # Teclado fixo (como o do GGsoma): o texto do botão chega como mensagem.
 KEYBOARD_ROWS = [
     ["📺 Canais", "🔀 Rotas"],
+    ["📡 Onde o bot está"],
     ["💰 Comissões", "📊 Estado"],
     ["⚙️ Definições", "🔄 Forçar 5 últimas"],
     ["❓ Ajuda"],
@@ -25,6 +26,17 @@ def keyboard():
 
 def onoff(v: bool) -> str:
     return "✅" if v else "⛔"
+
+
+HOME_ROW = [Button.inline("🏠 Menu inicial", "m:home")]
+
+
+def _has_home(rows) -> bool:
+    def data(b):
+        d = getattr(b, "data", None)
+        return d if d is not None else getattr(getattr(b, "type", None), "data", None)
+
+    return any(data(b) == b"m:home" for r in rows for b in r)
 
 
 class MenuMixin:
@@ -64,7 +76,7 @@ class MenuMixin:
 
     def main_buttons(self):
         return [
-            [Button.inline("📺 Canais de destino", "m:ch")],
+            [Button.inline("📺 Canais de destino", "m:ch"), Button.inline("📡 Onde o bot está", "m:bc")],
             [Button.inline("🔀 Rotas", "m:ro"), Button.inline("📥 Origens", "m:src")],
             [Button.inline("💰 Comissões", "m:com"), Button.inline("📊 Estado", "m:st")],
             [Button.inline("🔄 Forçar 5 últimas", "f:5"), Button.inline("🧪 Sem link", "g:5")],
@@ -141,17 +153,82 @@ class MenuMixin:
     # ---------- envio / edição ----------
     async def show(self, event, view, edit: bool = False) -> None:
         text, rows = view
+        if not _has_home(rows) and not text.startswith("👋"):
+            rows = list(rows) + [HOME_ROW]
         if edit:
             try:
                 await event.edit(text, buttons=rows, parse_mode="html")
             except MessageNotModifiedError:
                 pass
         else:
-            await event.respond(text, buttons=rows, parse_mode="html")
+            msg = await event.respond(text, buttons=rows, parse_mode="html")
+            mid = getattr(msg, "id", None)
+            if mid:
+                self.tidy_ids.append(mid)
 
     async def send_home(self, event) -> None:
         await event.respond("Escolhe no menu 👇", buttons=keyboard())  # teclado fixo
         await self.show(event, self.home_view())
+
+    # ---------- arrumação do chat ----------
+    async def tidy_before(self) -> None:
+        """Apaga os menus anteriores do bot para ficar só o mais recente."""
+        ids, self.tidy_ids = self.tidy_ids, []
+        if ids:
+            try:
+                await self.bot.delete_messages(self.owner, ids)
+            except Exception:
+                log.debug("Não consegui apagar mensagens antigas", exc_info=True)
+
+    async def tidy_user_message(self, event) -> None:
+        """Apaga a mensagem que o dono enviou (toque no teclado, valor pedido...)."""
+        try:
+            await event.delete()
+        except Exception:
+            pass
+
+    # ---------- onde o bot está ----------
+    async def on_chat_action(self, event) -> None:
+        """Regista canais/grupos onde o bot foi adicionado ou promovido (para a aba 📡)."""
+        try:
+            me = await self.bot.get_me()
+            uid = getattr(event, "user_id", None)
+            if uid != me.id and me.id not in (getattr(event, "user_ids", None) or []):
+                return
+            chat = await event.get_chat()
+            from telethon import utils as tl_utils
+            cid = tl_utils.get_peer_id(chat)
+            known = {int(k): v for k, v in (self.s("known_chats", {}) or {}).items()}
+            if getattr(event, "user_kicked", False) or getattr(event, "user_left", False):
+                known.pop(cid, None)
+            else:
+                known[cid] = getattr(chat, "title", None) or str(cid)
+            self.store.set("known_chats", {str(k): v for k, v in known.items()})
+        except Exception:
+            log.debug("ChatAction ignorada", exc_info=True)
+
+    async def bot_chats_view(self):
+        known = {int(k): v for k, v in (self.s("known_chats", {}) or {}).items()}
+        dest_ids = {d["chat"]: d for d in self.ch.dests()}
+        for d in self.ch.dests():
+            known.setdefault(d["chat"], d["title"])
+        me = await self.bot.get_me()
+        lines, rows = [], []
+        for cid, title in known.items():
+            adm = ""
+            try:
+                perms = await self.bot.get_permissions(cid, me)
+                adm = " · admin ✅" if perms.is_admin else " · sem admin ⚠️"
+            except Exception:
+                adm = " · sem acesso ❌"
+            state = "📺 destino" if cid in dest_ids else "➖ não é destino"
+            lines.append(f"• <b>{html.escape(title)}</b>{adm} · {state}")
+            if cid in dest_ids:
+                rows.append([Button.inline(f"🔀 Origens de {title[:28]}", f"m:cd:{dest_ids[cid]['uid']}")])
+            else:
+                rows.append([Button.inline(f"➕ Usar {title[:28]} como destino", f"m:ba:{cid}")])
+        text = "📡 <b>Canais onde o bot está</b>\n" + ("\n".join(lines) if lines else "Ainda não vi nenhum canal. Adiciona o bot como administrador de um canal e ele aparece aqui.") + "\n\nToca em 🔀 para escolher de que origens cada canal recebe."
+        return text, rows
 
     # ---------- teclado fixo ----------
     async def handle_label(self, event, text: str) -> bool:
@@ -159,6 +236,8 @@ class MenuMixin:
             return False
         if text == "📺 Canais":
             await self.show(event, self.channels_view())
+        elif text == "📡 Onde o bot está":
+            await self.show(event, await self.bot_chats_view())
         elif text == "🔀 Rotas":
             await self.show(event, self.routes_view())
         elif text == "💰 Comissões":
@@ -182,6 +261,15 @@ class MenuMixin:
         uid = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
         if act == "home":
             await self.show(event, self.home_view(), edit=True)
+        elif act == "bc":
+            await self.show(event, await self.bot_chats_view(), edit=True)
+        elif act == "ba" and len(parts) > 1 and parts[1].lstrip("-").isdigit():
+            cid = int(parts[1])
+            title = (self.s("known_chats", {}) or {}).get(str(cid), str(cid))
+            if cid not in self.ch.dest_chats():
+                self.ch.add_dest(cid, title)
+            await event.answer("Canal adicionado como destino.")
+            await self.show(event, await self.bot_chats_view(), edit=True)
         elif act == "ch":
             await self.show(event, self.channels_view(), edit=True)
         elif act == "ro":

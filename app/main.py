@@ -145,6 +145,7 @@ class App(MenuMixin, ReportsMixin):
         self.owner: int = cfg.owner_id or 0
         self.premium = False
         self.awaiting: str | None = None
+        self.tidy_ids: list[int] = []
         self.idle_alerted = False
         self.warned_template = False
         self.web_fail: dict[str, int] = {}
@@ -243,6 +244,7 @@ class App(MenuMixin, ReportsMixin):
             self.on_command, events.NewMessage(from_users=self.owner, incoming=True)
         )
         self.bot.add_event_handler(self.on_button, events.CallbackQuery())
+        self.bot.add_event_handler(self.on_chat_action, events.ChatAction())
 
         log.info("Pronto. modo=%s dono=%s premium=%s aprovacao=%s", self.cfg.mode, self.owner, self.premium, self.mode)
         extra = (
@@ -735,6 +737,7 @@ class App(MenuMixin, ReportsMixin):
 
     async def _dispatch_command(self, event) -> None:
         text = (event.raw_text or "").strip()
+        await self.tidy_before()
         try:
             if await self.handle_label(event, text):
                 return
@@ -758,6 +761,7 @@ class App(MenuMixin, ReportsMixin):
         except Exception as e:
             log.exception("Erro num comando")
             await event.respond(f"⚠️ Erro: {e}")
+        await self.tidy_user_message(event)
 
     def _cancel_hacoo_login(self):
         if self.hacoo_timer:
