@@ -23,6 +23,7 @@ log = logging.getLogger("ofertas.hacoo")
 ORIGIN = "https://affiliate.hacoo.app"
 GENERATOR = ORIGIN + "/en-GB/promotion/link"
 SIGN_IN = ORIGIN + "/en-GB/sign"
+REPORTS = ORIGIN + "/en-GB/conversion/reports"
 PRODUCT_HOSTS = ("hacoo.app", "hacoo.pl", "hacoo.com")
 RESULT_HOSTS = PRODUCT_HOSTS + ("onlyaff.app",)
 INPUT = "textarea:not([readonly])"
@@ -131,6 +132,7 @@ class HacooGenerator:
         self.lock = asyncio.Lock()
         self._pw = self._browser = None
         self.last_failure: dict | None = None  # estado da página na última falha (memória; só /hacoo_teste)
+        self.last_reports: dict | None = None  # diagnóstico do último relatório (só caminhos e nomes de campos)
         self.last_run: dict | None = None  # {'relogged': bool, 'retries': int} da última conversão
 
     @property
@@ -299,6 +301,123 @@ class HacooGenerator:
             log.warning("Hacoo: diagnóstico fase '%s' (%s) em %s; botões: %s", step, kind, where, buttons)
         except Exception:
             self.last_failure = None
+
+    # ---------- relatório de comissões ----------
+    async def fetch_orders(self, owner: int) -> list[dict]:
+        """Lê as encomendas do relatório da Hacoo (linhas em bruto, valores em cêntimos)."""
+        async with self.lock:
+            relogged = False
+            failures = 0
+            while True:
+                try:
+                    try:
+                        session = self.vault.load(owner)
+                    except LoginRequired:
+                        if self._credentials is None or relogged:
+                            raise
+                        relogged = True
+                        await self._login_locked(owner, *self._credentials)
+                        session = self.vault.load(owner)
+                    return await self._reports_once(owner, session)
+                except LoginRequired:
+                    self.vault.clear()
+                    if self._credentials is not None and not relogged:
+                        relogged = True
+                        await self._login_locked(owner, *self._credentials)
+                        continue
+                    raise
+                except HacooError:
+                    raise
+                except _Transient as exc:
+                    failures += 1
+                    log.warning("Hacoo: relatório, falha na fase '%s' (%s), tentativa %d de 2.", exc.step, exc.kind, failures)
+                    await self.close()
+                    if failures >= 2:
+                        raise HacooError(f"Não consegui ler o relatório de comissões (fase: {exc.step}).") from None
+
+    async def _reports_once(self, owner: int, session: dict) -> list[dict]:
+        from .commissions import extract_orders
+
+        step = "abrir o relatório"
+        try:
+            async with asyncio.timeout(90), self._page(session["state"]) as (page, context):
+                seen: list = []  # (pedido, resposta JSON) das chamadas ao relatório
+
+                async def on_response(resp):
+                    try:
+                        req = resp.request
+                        if "modelReportList" in (req.url + (req.post_data or "")):
+                            seen.append((req, await resp.json()))
+                    except Exception:
+                        pass
+
+                page.on("response", lambda r: asyncio.ensure_future(on_response(r)))
+                try:
+                    await page.goto(REPORTS, wait_until="domcontentloaded")
+                    if re.search(r"/(?:join|sign|verify)(?:[/?-]|$)", page.url):
+                        raise LoginRequired()
+                    self._check_origin(page)
+                    step = "ler o relatório"
+                    for _ in range(60):
+                        if seen:
+                            break
+                        await self._dismiss_notices(page)
+                        await asyncio.sleep(0.5)
+                    if not seen:
+                        raise TimeoutError("sem resposta do relatório")
+                    orders = extract_orders(seen[-1][1])
+                    orders = await self._replay_bigger_page(context, seen[-1][0], orders)
+                except (HacooError, LoginRequired):
+                    raise
+                except Exception as exc:
+                    await self._diagnose(page, step, type(exc).__name__)
+                    raise
+                self.last_reports = {
+                    "paths": sorted({urlsplit(r.url).path for r, _ in seen}),
+                    "n": len(orders),
+                    "fields": sorted(orders[0].keys()) if orders else [],
+                }
+                self.vault.save(owner, await context.storage_state(), session["created"])
+                return orders
+        except (HacooError, LoginRequired):
+            raise
+        except Exception as exc:
+            raise _Transient(step, type(exc).__name__) from None
+
+    @staticmethod
+    async def _replay_bigger_page(context, req, orders: list[dict]) -> list[dict]:
+        """Se a primeira página vier cheia, repete o mesmo pedido com um tamanho de página maior.
+        Melhor esforço: sem o formato esperado, fica-se com a primeira página."""
+        from .commissions import extract_orders
+
+        try:
+            body = req.post_data_json
+            if not isinstance(body, (dict, list)):
+                return orders
+            changed = []
+
+            def bump(o):
+                if isinstance(o, dict):
+                    for k, v in o.items():
+                        if re.fullmatch(r"(?i)page_?size|size|limit", k) and isinstance(v, int) and v < 200:
+                            o[k] = 200
+                            changed.append(k)
+                        else:
+                            bump(v)
+                elif isinstance(o, list):
+                    for v in o:
+                        bump(v)
+
+            bump(body)
+            if not changed:
+                return orders
+            resp = await context.request.fetch(
+                req.url, method=req.method, headers=req.headers, data=json.dumps(body), timeout=20000
+            )
+            bigger = extract_orders(await resp.json())
+            return bigger if len(bigger) >= len(orders) else orders
+        except Exception:
+            return orders
 
     async def logout(self):
         async with self.lock:

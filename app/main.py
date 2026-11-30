@@ -15,6 +15,7 @@ Em ambos há um bot de controlo (BotFather) que só responde a ti.
 from __future__ import annotations
 
 import asyncio
+import collections
 import html
 import io
 import logging
@@ -30,9 +31,12 @@ from telethon.tl.functions.messages import CheckChatInviteRequest, ImportChatInv
 from telethon.tl.types import MessageEntityCustomEmoji
 
 from . import links, render, webfeed
+from .channels import Channels
 from .config import Config
 from .hacoo import HacooError, HacooGenerator, SessionVault
 from .links import UA
+from .menu import MenuMixin
+from .reports import ReportsMixin
 from .parser import Offer, find_urls, parse
 from .title_translation import translate_product_title
 from .store import Store
@@ -68,10 +72,16 @@ AJUDA = """<b>Comandos</b>
 /cancelar – cancelar o pedido de credenciais
 /limite N – máximo de publicações por hora
 
+<b>Canais, rotas e comissões</b>
+/menu – menu por botões · /canais – canais de destino (ligar, desligar, adicionar, remover)
+/rotas – que origens alimentam cada canal (toca no canal para ligar/desligar origens)
+/comissoes – total de hoje · /comissoes agora · /comissoes diagnostico · /comissoes moeda $
+/avisos ligar|desligar – avisos técnicos (desligados por omissão; as comissões chegam sempre) · /problemas – últimos erros
+
 <b>Origem e destino</b>
 /adicionar t.me/canal – canal público a copiar (modo web) ou grupo (modo conta)
 /fontes – ver fontes · /remover – tirar uma fonte
-/destino @canal – canal onde publicar (o bot tem de ser administrador)
+/destino @canal – ADICIONA um canal de destino (o bot tem de ser administrador)
 /recarregar – recarregar o ficheiro rules.json
 
 <i>Só modo conta:</i> /escolher (botões), /topico ID_FONTE ID_TOPICO"""
@@ -85,6 +95,10 @@ class Job:
     photo_url: str | None = None
     web: bool = False
     origin: str = ""
+
+    @property
+    def src(self) -> str:
+        return Channels.src_of(self.web, self.chat_id, self.origin)
 
 
 def msg_link(chat_id: int, msg_id: int) -> str:
@@ -117,11 +131,13 @@ def topic_of(m) -> int:
     return 1
 
 
-class App:
+class App(MenuMixin, ReportsMixin):
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.web = cfg.mode == "web"
         self.store = Store(cfg.db_path)
+        self.ch = Channels(self.store)
+        self.recent_alerts: collections.deque = collections.deque(maxlen=20)
         self.client = None if self.web else TelegramClient(cfg.user_session, cfg.api_id, cfg.api_hash)
         self.bot = TelegramClient(cfg.bot_session, cfg.api_id, cfg.api_hash)
         self.http = links.make_client()
@@ -183,7 +199,13 @@ class App:
         return len(self.web_sources) if self.web else len(self.store.list_sources())
 
     # ---------- avisos ----------
-    async def notify(self, text: str, **kw) -> None:
+    async def notify(self, text: str, always: bool = False, **kw) -> None:
+        """Aviso técnico ao dono. Desligado por omissão (/avisos ligar); fica em /problemas.
+        Só as comissões e os pedidos explícitos do dono passam sempre."""
+        if not always and not self.s("alerts", False):
+            self.recent_alerts.append((time.time(), re.sub(r"<[^>]+>", "", text)))
+            log.info("Aviso suprimido (avisos desligados): %s", text[:100].replace("\n", " "))
+            return
         try:
             await self.bot.send_message(self.owner, text, parse_mode="html", **kw)
         except Exception as e:  # o dono ainda não abriu o bot, etc.
@@ -233,7 +255,7 @@ class App:
         aviso = "⚠️ Reiniciei sozinho (o arranque anterior não terminou bem).\n" if crashed else ""
         await self.notify(f"🤖 Bot iniciado.\n{aviso}{extra}\nEnvia /estado ou /ajuda.")
         self.watchdog.start_thread()
-        tasks += [self.worker(), self.idle_monitor(), self.watchdog.run(), self.bot.run_until_disconnected()]
+        tasks += [self.worker(), self.idle_monitor(), self.watchdog.run(), self.commission_loop(), self.bot.run_until_disconnected()]
         try:
             await asyncio.gather(*tasks)
         finally:
@@ -247,8 +269,8 @@ class App:
         try:
             if self.paused:
                 return
-            if event.chat_id == self.s("dest"):
-                return  # nunca ler o próprio canal de destino
+            if event.chat_id in self.ch.dest_chats():
+                return  # nunca ler os próprios canais de destino
             src = self.store.get_source(event.chat_id)
             if not src or not src.active:
                 return
@@ -332,7 +354,7 @@ class App:
         payload = {
             "chat_id": job.chat_id, "msg_id": job.msg_id, "values": values,
             "key": f"teste:{job.chat_id}:{job.msg_id}",
-            "web": job.web, "photo_url": job.photo_url, "origin": origem, "test": True,
+            "web": job.web, "photo_url": job.photo_url, "origin": origem, "test": True, "src": job.src,
         }
         await self.send_for_approval(payload, note="🧪 TESTE (sem link)\n\n")
 
@@ -495,10 +517,19 @@ class App:
 
         key = f"{rule.name}:{pid}"
         note = ""
+        src = job.src
+        all_targets = self.ch.targets(src)
+        if self.ch.dests() and not all_targets:
+            log.info("Sem canal de destino ligado para a origem %s: %s ignorada", src, key)
+            return None if not force else "Nenhum canal de destino ligado recebe desta origem (vê 📺 Canais)."
+        # anti-duplicados por canal de destino
+        fresh = [d for d in all_targets if not self.store.was_posted(key + self.ch.suffix(d["uid"]), self.cfg.dedup_hours)]
+        targets = fresh
         if force:
-            if self.store.was_posted(key, self.cfg.dedup_hours):
+            targets = all_targets
+            if all_targets and not fresh:
                 note = f"⚠️ Já publicada nas últimas {self.cfg.dedup_hours}h\n\n"
-        elif self.store.was_posted(key, self.cfg.dedup_hours) or self.store.has_pending_key(key):
+        elif (all_targets and not fresh) or self.store.has_pending_key(key):
             log.info("Duplicado ignorado: %s", key)
             return None
 
@@ -510,7 +541,8 @@ class App:
         }
         payload = {
             "chat_id": job.chat_id, "msg_id": job.msg_id, "values": values, "key": key,
-            "web": job.web, "photo_url": job.photo_url, "origin": origem,
+            "web": job.web, "photo_url": job.photo_url, "origin": origem, "src": src,
+            "targets": [d["uid"] for d in targets],
         }
         if force:
             await self.send_for_approval(payload, note=note)
@@ -536,6 +568,7 @@ class App:
     async def send_for_approval(self, payload: dict, note: str = "") -> None:
         pid = self.store.add_pending(payload["key"], payload)
         text, _ = render.render(self.template, payload["values"], premium=False)
+        note = self.targets_note(payload) + note
         text = note + render.to_plain(text)
         buttons = [[Button.inline("✅ Publicar", f"ok:{pid}"), Button.inline("❌ Rejeitar", f"no:{pid}")]]
         try:
@@ -566,10 +599,11 @@ class App:
         if web:
             return any(origin.startswith(f"https://t.me/{name}/") for name in self.web_sources)
         src = self.store.get_source(chat_id)
-        return bool(src and src.active and chat_id != self.s("dest"))
+        return bool(src and src.active and chat_id not in self.ch.dest_chats())
 
-    async def _throttle(self) -> None:
-        while self.store.count_since(3600) >= self.max_per_hour:
+    async def _throttle(self, uids: list[int]) -> None:
+        """Limite por hora por canal de destino e intervalo mínimo entre ofertas."""
+        while any(self.store.count_since_dest(3600, self.ch.suffix(u)) >= self.max_per_hour for u in uids):
             await asyncio.sleep(30)
         gap = time.time() - (self.store.last_post_ts() or 0)
         if gap < self.cfg.min_interval:
@@ -579,15 +613,31 @@ class App:
         async with self.publish_lock:
             return await self._publish(payload)
 
+    def payload_targets(self, payload: dict) -> list[dict]:
+        """Destinos ligados que recebem desta origem (e que a oferta tinha como alvo, se indicado)."""
+        web = bool(payload.get("web"))
+        src = payload.get("src") or Channels.src_of(web, payload.get("chat_id") or 0, payload.get("origin", ""))
+        uids = payload.get("targets")
+        return [d for d in self.ch.targets(src) if uids is None or d["uid"] in uids]
+
+    def targets_note(self, payload: dict) -> str:
+        names = [d["title"] for d in self.payload_targets(payload)]
+        if len(self.ch.dests()) < 2 or not names:
+            return ""
+        return "📺 Vai para: " + ", ".join(names) + "\n\n"
+
     async def _publish(self, payload: dict) -> bool:
-        if self.paused or not self.source_allowed(bool(payload.get("web")), payload["chat_id"], payload.get("origin", "")):
+        web = bool(payload.get("web"))
+        if self.paused or not self.source_allowed(web, payload["chat_id"], payload.get("origin", "")):
             await self.notify("Publicação cancelada: bot em pausa ou fonte já não autorizada.")
             return False
-        dest = self.s("dest")
-        if not dest:
+        if not self.ch.dests():
             await self.notify("⚠️ Falta escolher o canal de destino: /destino @canal")
             return False
-        web = bool(payload.get("web"))
+        targets = self.payload_targets(payload)
+        if not targets:
+            await self.notify("⚠️ Nenhum canal de destino ligado recebe desta origem (vê 📺 Canais).")
+            return False
         photo = None
         m = None
         if web:
@@ -602,47 +652,58 @@ class App:
                 await self.notify("⚠️ A mensagem original já não existe. Não publiquei.")
                 return False
         if not payload.get("test"):
-            await self._throttle()
-        # Recheck after sleeping: pause/removal can happen while queued.
-        if self.paused or dest != self.s("dest") or not self.source_allowed(web, payload["chat_id"], payload.get("origin", "")):
+            await self._throttle([d["uid"] for d in targets])
+        # Recheck after sleeping: pause/removal/route changes can happen while queued.
+        if self.paused or not self.source_allowed(web, payload["chat_id"], payload.get("origin", "")):
+            return False
+        targets = self.payload_targets(payload)
+        if not targets:
             return False
         premium = False if web else self.premium
         text, spec = render.render(self.template, payload["values"], premium=premium)
         ents = [MessageEntityCustomEmoji(o, l, d) for o, l, d in spec] or None
         sender = self.bot if web else self.client
-        for attempt in (1, 2):
-            try:
-                if web:
-                    if photo:
-                        photo.seek(0)
-                        await sender.send_file(dest, photo, caption=text, parse_mode=None)
+        any_ok = False
+        for d in targets:
+            dest = d["chat"]
+            sent = False
+            for attempt in (1, 2):
+                try:
+                    if web:
+                        if photo:
+                            photo.seek(0)
+                            await sender.send_file(dest, photo, caption=text, parse_mode=None)
+                        else:
+                            await sender.send_message(dest, text, parse_mode=None, link_preview=False)
+                    elif m.photo:
+                        await sender.send_file(dest, m.photo, caption=text, formatting_entities=ents, parse_mode=None)
                     else:
-                        await sender.send_message(dest, text, parse_mode=None, link_preview=False)
-                elif m.photo:
-                    await sender.send_file(dest, m.photo, caption=text, formatting_entities=ents, parse_mode=None)
-                else:
-                    await sender.send_message(dest, text, formatting_entities=ents, parse_mode=None, link_preview=False)
-                break
-            except errors.FloodWaitError as e:
-                if attempt == 2:
-                    await self.notify(f"⚠️ Telegram pediu para esperar {e.seconds}s. Não publiquei.")
-                    return False
-                await asyncio.sleep(e.seconds + 1)
-            except Exception as e:
-                log.exception("Falhou a publicar")
-                await self.notify(
-                    f"⚠️ Falhou a publicação: {html.escape(str(e))}\n"
-                    "Confirma que o bot é administrador do canal de destino com permissão para publicar."
-                )
-                return False
-        if not payload.get("test"):  # os testes não entram no histórico nem nos limites
-            self.store.mark_posted(
-                payload["key"], payload.get("chat_id") or 0, payload.get("msg_id") or 0,
-                payload["values"].get("titulo") or "", payload["values"].get("link") or "",
-            )
+                        await sender.send_message(dest, text, formatting_entities=ents, parse_mode=None, link_preview=False)
+                    sent = True
+                    break
+                except errors.FloodWaitError as e:
+                    if attempt == 2:
+                        await self.notify(f"⚠️ Telegram pediu para esperar {e.seconds}s. Não publiquei em {html.escape(d['title'])}.")
+                        break
+                    await asyncio.sleep(e.seconds + 1)
+                except Exception as e:
+                    log.exception("Falhou a publicar")
+                    await self.notify(
+                        f"⚠️ Falhou a publicação em {html.escape(d['title'])}: {html.escape(str(e))}\n"
+                        "Confirma que o bot é administrador do canal de destino com permissão para publicar."
+                    )
+                    break
+            if sent:
+                any_ok = True
+                if not payload.get("test"):  # os testes não entram no histórico nem nos limites
+                    self.store.mark_posted(
+                        payload["key"] + self.ch.suffix(d["uid"]), payload.get("chat_id") or 0, payload.get("msg_id") or 0,
+                        payload["values"].get("titulo") or "", payload["values"].get("link") or "",
+                    )
+                log.info("Publicado %s em %s", payload["key"], d["title"])
+        if any_ok:
             self.idle_alerted = False
-        log.info("Publicado %s", payload["key"])
-        return True
+        return any_ok
 
     # ---------- alerta de inatividade ----------
     async def idle_monitor(self) -> None:
@@ -675,6 +736,8 @@ class App:
     async def _dispatch_command(self, event) -> None:
         text = (event.raw_text or "").strip()
         try:
+            if await self.handle_label(event, text):
+                return
             if text.startswith("/"):
                 self.awaiting = None
                 cmd, _, arg = text.partition(" ")
@@ -912,21 +975,14 @@ class App:
         self.store.set("hacoo_generator", False)
         await event.respond("Método de modelo selecionado explicitamente. Configura /linkmodelo com um link da tua conta.")
 
-    @staticmethod
-    def main_buttons():
-        return [
-            [Button.inline("🔄 Forçar: mostrar as 5 últimas", "f:5")],
-            [Button.inline("🧪 Forçar sem link (teste)", "g:5")],
-            [Button.inline("🔎 Verificar Hacoo", "h:1")],
-        ]
-
     async def cmd_start(self, event, arg):
-        await event.respond(AJUDA, parse_mode="html", buttons=self.main_buttons())
+        await self.send_home(event)
 
     cmd_ajuda = cmd_start
 
     async def cmd_estado(self, event, arg):
-        dest = self.s("dest_title") or ("não definido" if not self.s("dest") else str(self.s("dest")))
+        ds = self.ch.dests()
+        dest = ", ".join(d["title"] + ("" if d["enabled"] else " (desligado)") for d in ds) or "não definido"
         rules = links.load_rules(self.cfg.rules_path)
         sem_modelo = [r.name for r in rules if not r.template and not (r.name == "hacoo" and self.s("hacoo_generator", False))]
         last = self.store.last_post_ts()
@@ -1300,9 +1356,12 @@ class App:
                 aviso = "\n⚠️ O bot ainda <b>não é administrador</b> com permissão para publicar. Adiciona-o como admin antes de ligares o /auto."
         except Exception:
             aviso = "\n⚠️ Não consegui confirmar que o bot é administrador do canal. Garante que é, com permissão para publicar."
-        self.store.set("dest", cid)
-        self.store.set("dest_title", title)
-        await event.respond(f"✅ Vou publicar em: <b>{html.escape(title)}</b>{aviso}", parse_mode="html")
+        d = self.ch.add_dest(cid, title)
+        await event.respond(
+            f"✅ Canal adicionado: <b>{html.escape(title)}</b> (canal {d['uid']}). Recebe de todas as origens; "
+            f"ajusta em 📺 Canais.{aviso}",
+            parse_mode="html", buttons=self.main_buttons(),
+        )
 
     # ---------- só modo conta ----------
     async def _dialog_buttons(self, kind: str):
@@ -1376,6 +1435,8 @@ class App:
             elif kind == "g":
                 await event.answer("A obter as últimas ofertas (sem link)…")
                 await self.force_recent(int(val) if val.isdigit() else 5, nolink=True)
+            elif kind == "m":
+                await self.menu_action(event, val)
             elif kind == "w":
                 names = [n for n in self.web_sources if n != val]
                 self.store.set("web_sources", names)
@@ -1403,10 +1464,9 @@ class App:
                     if d.id == cid:
                         title = d.name
                         break
-                self.store.set("dest", cid)
-                self.store.set("dest_title", title)
-                await event.answer("Destino guardado.")
-                await event.edit(f"✅ Vou publicar em: {title}")
+                d = self.ch.add_dest(cid, title or str(cid))
+                await event.answer("Canal adicionado.")
+                await event.edit(f"✅ Canal adicionado: {title} (canal {d['uid']}). Ajusta em 📺 Canais.")
             elif kind == "r":
                 self.store.remove_source(int(val))
                 await event.answer("Removida.")

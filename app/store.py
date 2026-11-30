@@ -46,6 +46,16 @@ class Store:
                 ts INTEGER NOT NULL,
                 payload TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS orders (
+                order_no TEXT PRIMARY KEY,
+                created_ms INTEGER NOT NULL,
+                amount INTEGER NOT NULL DEFAULT 0,
+                sign_amount INTEGER,
+                status TEXT,
+                currency TEXT,
+                reported INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS orders_created ON orders(created_ms);
             CREATE TABLE IF NOT EXISTS held (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 key TEXT NOT NULL UNIQUE,
@@ -191,3 +201,53 @@ class Store:
         self.db.execute("DELETE FROM held")
         self.db.commit()
         return n
+
+    # ---- publicações por destino (a chave do destino 1 é a de sempre; as outras levam "@uid") ----
+    def count_since_dest(self, seconds: int, suffix: str) -> int:
+        cutoff = int(time.time()) - seconds
+        if suffix:
+            row = self.db.execute("SELECT COUNT(*) AS c FROM posted WHERE ts>=? AND key LIKE ?", (cutoff, "%" + suffix)).fetchone()
+        else:
+            row = self.db.execute("SELECT COUNT(*) AS c FROM posted WHERE ts>=? AND key NOT LIKE '%@%'", (cutoff,)).fetchone()
+        return row["c"]
+
+    # ---- comissões (valores em cêntimos, como a Hacoo os devolve) ----
+    def upsert_orders(self, rows: list[dict], baseline: bool = False) -> list[dict]:
+        """Grava encomendas; devolve as novas. Com baseline, as novas já contam como comunicadas."""
+        new = []
+        for r in rows:
+            cur = self.db.execute("SELECT 1 FROM orders WHERE order_no=?", (r["order_no"],)).fetchone()
+            if cur is None:
+                self.db.execute(
+                    "INSERT INTO orders(order_no, created_ms, amount, sign_amount, status, currency, reported) VALUES(?,?,?,?,?,?,?)",
+                    (r["order_no"], r["created_ms"], r["amount"], r.get("sign_amount"), r.get("status"), r.get("currency"), 1 if baseline else 0),
+                )
+                new.append(r)
+            else:
+                self.db.execute(
+                    "UPDATE orders SET amount=?, sign_amount=?, status=?, currency=COALESCE(?, currency) WHERE order_no=?",
+                    (r["amount"], r.get("sign_amount"), r.get("status"), r.get("currency"), r["order_no"]),
+                )
+        self.db.commit()
+        return new
+
+    def unreported_orders(self, since_ms: int) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT * FROM orders WHERE reported=0 AND amount>0 AND created_ms>=? ORDER BY created_ms", (since_ms,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_reported(self, order_nos: list[str]) -> None:
+        self.db.executemany("UPDATE orders SET reported=1 WHERE order_no=?", [(n,) for n in order_nos])
+        self.db.commit()
+
+    def orders_total(self, start_ms: int, end_ms: int) -> tuple[int, int]:
+        """(cêntimos, nº de encomendas com comissão) das encomendas criadas em [start, end)."""
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(amount),0) AS s, COUNT(CASE WHEN amount>0 THEN 1 END) AS n FROM orders WHERE created_ms>=? AND created_ms<?",
+            (start_ms, end_ms),
+        ).fetchone()
+        return int(row["s"]), int(row["n"])
+
+    def count_orders(self) -> int:
+        return self.db.execute("SELECT COUNT(*) AS c FROM orders").fetchone()["c"]

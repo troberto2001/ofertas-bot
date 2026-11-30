@@ -1,0 +1,110 @@
+import asyncio
+from datetime import datetime, timedelta
+
+from test_force import make_app
+
+from app import commissions as cm
+from app.hacoo import LoginRequired
+
+
+class Ev:
+    def __init__(self):
+        self.out = []
+
+    async def respond(self, text, **kw):
+        self.out.append(text)
+
+    async def edit(self, text, **kw):
+        self.out.append(text)
+
+    async def answer(self, *a, **kw):
+        pass
+
+
+def test_alerts_off_by_default_and_commission_always(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    app.store.set("alerts", False)
+    asyncio.run(app.notify("erro qualquer"))
+    assert app.bot.sent == []
+    assert len(app.recent_alerts) == 1
+    asyncio.run(app.notify("💰 comissão", always=True))
+    assert len(app.bot.sent) == 1
+
+
+def test_routes_and_targets(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    d1 = app.ch.dests()[0]["uid"]
+    d2 = app.ch.add_dest(-100456, "Canal 2")["uid"]
+    assert {d["uid"] for d in app.ch.targets("y")} == {d1, d2}
+    app.ch.toggle_route(d2, "y")  # canal 2 deixa de receber de Y
+    assert {d["uid"] for d in app.ch.targets("y")} == {d1}
+    assert {d["uid"] for d in app.ch.targets("z")} == {d1, d2}
+    app.ch.toggle_dest(d1)
+    assert {d["uid"] for d in app.ch.targets("z")} == {d2}
+    app.ch.remove_dest(d2)
+    assert app.ch.targets("z") == []
+
+
+def test_menu_callbacks(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    ev = Ev()
+    asyncio.run(app.menu_action(ev, "ch"))
+    asyncio.run(app.menu_action(ev, "cd:1"))
+    asyncio.run(app.menu_action(ev, "rt:1:0"))
+    assert not app.ch.route_on(1, "canal")
+    asyncio.run(app.menu_action(ev, "ta"))
+    assert app.s("alerts", False) is False  # estava True nos testes -> desligou
+    assert ev.out
+
+
+def test_label_dispatch(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    ev = Ev()
+    assert asyncio.run(app.handle_label(ev, "📺 Canais"))
+    assert not asyncio.run(app.handle_label(ev, "olá"))
+
+
+def test_commission_parse_and_money():
+    obj = {"data": {"list": [{"orderNo": "A1", "createTime": 1700000000000, "commissionAmount": 1234, "orderStatus": 1}]}}
+    rows = [cm.normalize(r) for r in cm.extract_orders(obj)]
+    assert rows[0]["order_no"] == "A1" and rows[0]["amount"] == 1234
+    assert cm.money(123456) == "1 234,56 €"
+
+
+def _order(no, cents, ms):
+    return {"orderNo": no, "createTime": ms, "commissionAmount": cents, "orderStatus": 1}
+
+
+def test_commission_tick_baseline_then_report_then_silence(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    now_ms = int(cm.now_lisbon().timestamp() * 1000)
+    calls = {"rows": [_order("O1", 500, now_ms)]}
+
+    async def fake(owner):
+        return calls["rows"]
+
+    monkeypatch.setattr(app.hacoo, "fetch_orders", fake)
+    asyncio.run(app.commission_tick())  # 1.ª leitura: só ponto de partida
+    assert not [m for k, m, _ in app.bot.sent if "Comissões" in str(m)]
+    asyncio.run(app.commission_tick())  # nada de novo -> não envia
+    assert not [m for k, m, _ in app.bot.sent if "Comissões" in str(m)]
+    calls["rows"] = [_order("O1", 500, now_ms), _order("O2", 250, now_ms), _order("O3", 0, now_ms)]
+    asyncio.run(app.commission_tick())
+    msgs = [m for k, m, _ in app.bot.sent if "Comissões" in str(m)]
+    assert len(msgs) == 1 and "2,50" in msgs[0]
+    asyncio.run(app.commission_tick())  # já reportado -> silêncio
+    assert len([m for k, m, _ in app.bot.sent if "Comissões" in str(m)]) == 1
+
+
+def test_commission_login_failure_is_not_sent_without_alerts(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+
+    async def boom(owner):
+        raise LoginRequired()
+
+    monkeypatch.setattr(app.hacoo, "fetch_orders", boom)
+    try:
+        asyncio.run(app.commission_tick())
+    except LoginRequired:
+        pass
+    assert app.bot.sent == []

@@ -58,6 +58,7 @@ def make_app(tmp_path, monkeypatch, with_template=True):
     app.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     app.store.set("web_sources", ["canal"])
     app.store.set("dest", -100123)
+    app.store.set("alerts", True)
     rules = links.load_rules(app.cfg.rules_path)
     if with_template:
         rules[0].template = MINE

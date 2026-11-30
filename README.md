@@ -62,6 +62,14 @@ Os títulos vêm do canal de origem muitas vezes em espanhol. O bot traduz a pal
 
 Se a conversão falhar (sessão expirada, login recusado, site em baixo), a oferta **não se perde nem é publicada sem o teu link**: fica em espera. No **próximo post novo** o bot autentica-se outra vez, converte e publica as que estavam em espera (primeiro as mais antigas), e avisa "✅ Hacoo recuperou". Em modo manual chegam-te para aprovar, como as outras. Depois de uma falha, os posts dos 2 minutos seguintes também esperam (não repete o login a cada post). Expiram ao fim de 6h. Comandos: `/espera` (ver), `/espera agora` (tentar já), `/espera limpar`. Palavra-passe errada ou captcha na Hacoo não se resolvem sozinhos: aí as ofertas ficam em espera até corrigires.
 
+## Vários canais, rotas, menu e comissões
+
+- **Menu**: `/menu` (ou `/start`) mostra o teclado fixo (Canais, Rotas, Comissões, Estado, Definições, Forçar, Ajuda) e o menu por botões.
+- **Canais de destino**: `/canais` ou `/destino @canal` adiciona canais; todos usam o mesmo código/link de afiliado. Cada um pode ser ligado, desligado ou removido.
+- **Rotas**: em `/rotas`, toca num canal e liga/desliga as origens de que ele recebe (ex.: canal 1 ← Y e Z; canal 2 ← só Z). Por omissão, todas as origens alimentam todos os canais. A deduplicação e o limite por hora são por canal.
+- **Avisos**: todos os avisos técnicos vêm desligados; ficam em `/problemas`. `/avisos ligar` reativa-os. As comissões chegam sempre.
+- **Comissões**: a cada 30 min (:00 e :30, hora de Lisboa) o bot lê https://affiliate.hacoo.app/en-GB/conversion/reports e envia o total desse período, só se houver comissão nova. À meia-noite envia o total do dia. A 1.ª leitura é só ponto de partida (não reporta histórico). `/comissoes diagnostico` mostra o que a página devolveu, se algo não bater certo. Valores em cêntimos, moeda `€` (muda com `/comissoes moeda $`).
+
 ## Modo account
 
 Define `MODE=account` no `.env`, corre `botctl login` e, no pedido, escreve o **número de telemóvel** (nunca o token do BotFather: um bot não lê grupos). Depois usa `/escolher` e `/destino` (botões). Emojis premium: `/modelo` e envia a mensagem com os emojis.
