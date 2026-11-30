@@ -108,3 +108,18 @@ def test_commission_login_failure_is_not_sent_without_alerts(tmp_path, monkeypat
     except LoginRequired:
         pass
     assert app.bot.sent == []
+
+
+def test_buttons_set_code_and_limit_without_commands(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    ev = Ev()
+    asyncio.run(app.menu_action(ev, "ac"))
+    assert app.awaiting == "codigo"
+    ev.raw_text = "NOVO99"
+    asyncio.run(app._dispatch_command(ev))
+    assert app.code == "NOVO99" and app.awaiting is None
+    asyncio.run(app.menu_action(ev, "al"))
+    ev.raw_text = "7"
+    asyncio.run(app._dispatch_command(ev))
+    assert app.max_per_hour == 7
+    asyncio.run(app.menu_action(ev, "hc"))

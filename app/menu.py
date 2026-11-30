@@ -106,6 +106,15 @@ class MenuMixin:
         )
         return text, rows
 
+    def hacoo_view(self):
+        text = "🔗 <b>Conta Hacoo</b>\nA mesma conta serve para converter os links e ler as comissões."
+        rows = [
+            [Button.inline("🔐 Iniciar sessão", "m:hl"), Button.inline("📋 Estado", "m:he")],
+            [Button.inline("🔎 Verificar conversão", "h:1"), Button.inline("🚪 Terminar sessão", "m:hs")],
+            [Button.inline("⬅️ Definições", "m:set")],
+        ]
+        return text, rows
+
     def sources_view(self):
         srcs = self.source_list()
         text = "📥 <b>Origens</b>\n" + ("\n".join(f"• {html.escape(lbl)}" for _, lbl in srcs) if srcs else "Ainda não tens origens.")
@@ -121,6 +130,9 @@ class MenuMixin:
             [Button.inline(f"🔔 Avisos técnicos: {'ligados' if self.s('alerts', False) else 'desligados'}", "m:ta")],
             [Button.inline(f"🌍 Tradução dos títulos: {'ligada' if self.s('translate_titles', True) else 'desligada'}", "m:tt")],
             [Button.inline(f"💰 Relatórios de comissões: {'ligados' if self.s('commissions_on', True) else 'desligados'}", "m:tc")],
+            [Button.inline(f"🔑 Código: {self.code or '—'}", "m:ac"), Button.inline(f"⏱ Limite/h: {self.max_per_hour}", "m:al")],
+            [Button.inline("📝 Modelo da mensagem", "m:am"), Button.inline("🕘 Últimas publicações", "m:au")],
+            [Button.inline("🔗 Conta Hacoo", "m:hc")],
             [Button.inline(f"⏳ Em espera (Hacoo): {self.store.held_count()}", "m:es"), Button.inline("🐞 Problemas", "m:pb")],
             [Button.inline("⬅️ Menu", "m:home")],
         ]
@@ -203,7 +215,33 @@ class MenuMixin:
             await self.show(event, self.sources_view(), edit=True)
         elif act == "sa":
             await event.answer()
-            await event.respond("Envia: /adicionar t.me/nomedocanal" if self.web else "Envia /escolher (botões) ou /adicionar LINK.")
+            self.awaiting = "fonte"
+            await event.respond("📥 Envia agora o link do canal de origem (ex.: t.me/nomedocanal)." if self.web else "📥 Envia agora o link ou @ do grupo de origem.")
+        elif act == "ac":
+            await event.answer()
+            self.awaiting = "codigo"
+            await event.respond(f"🔑 Código atual: {self.code or '(vazio)'}\nEnvia o novo código.")
+        elif act == "al":
+            await event.answer()
+            self.awaiting = "limite"
+            await event.respond("⏱ Envia o máximo de publicações por hora (1 a 200).")
+        elif act == "am":
+            await event.answer()
+            await self.cmd_modelo(event, "")
+        elif act == "au":
+            await event.answer()
+            await self.cmd_ultimas(event, "")
+        elif act == "hc":
+            await self.show(event, self.hacoo_view(), edit=True)
+        elif act == "hl":
+            await event.answer()
+            await self.cmd_hacoo_login(event, "")
+        elif act == "he":
+            await event.answer()
+            await self.cmd_hacoo_estado(event, "")
+        elif act == "hs":
+            await event.answer()
+            await self.cmd_hacoo_sair(event, "")
         elif act == "sd":
             await event.answer()
             await self.cmd_remover(event, "")

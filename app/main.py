@@ -73,7 +73,7 @@ AJUDA = """<b>Comandos</b>
 /limite N – máximo de publicações por hora
 
 <b>Canais, rotas e comissões</b>
-/menu – menu por botões · /canais – canais de destino (ligar, desligar, adicionar, remover)
+/inicio – abre o menu (o resto faz-se por botões) · /menu · /canais – canais de destino (ligar, desligar, adicionar, remover)
 /rotas – que origens alimentam cada canal (toca no canal para ligar/desligar origens)
 /comissoes – total de hoje · /comissoes agora · /comissoes diagnostico · /comissoes moeda $
 /avisos ligar|desligar – avisos técnicos (desligados por omissão; as comissões chegam sempre) · /problemas – últimos erros
@@ -751,6 +751,10 @@ class App(MenuMixin, ReportsMixin):
                 await self.set_template(event)
             elif self.awaiting == "destino":
                 await self.set_dest_from_message(event)
+            elif self.awaiting in ("fonte", "codigo", "limite"):
+                what, self.awaiting = self.awaiting, None
+                handler = {"fonte": self.cmd_adicionar, "codigo": self.cmd_codigo, "limite": self.cmd_limite}[what]
+                await handler(event, text)
         except Exception as e:
             log.exception("Erro num comando")
             await event.respond(f"⚠️ Erro: {e}")
@@ -979,6 +983,7 @@ class App(MenuMixin, ReportsMixin):
         await self.send_home(event)
 
     cmd_ajuda = cmd_start
+    cmd_inicio = cmd_start
 
     async def cmd_estado(self, event, arg):
         ds = self.ch.dests()
